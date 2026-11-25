@@ -64,77 +64,78 @@ class Omega:
         t_flight = geometry.flight_time(self.side, point, self.ball_speed)
         return theta + omega * (t_flight + self.delay_time)
 
+
 K0 = 2.09
 
 class BoundEKF:
-    def __init__(self,a_bounds=(0.78,1.045),w_bounds=(1.884,2.000),K0 = 2.09):
-        self.a_min,self.a_max = a_bounds
-        self.w_min,self.w_max = w_bounds
+    def __init__(self, a_bounds=(0.78, 1.045), w_bounds=(1.884, 2.000), K0=2.09):
+        self.a_min, self.a_max = a_bounds
+        self.w_min, self.w_max = w_bounds
         self.K0 = K0
 
     # 处理循环的函数()
     @staticmethod
-    def wrap(x:float):
-        return (x+np.pi)%(2.0*math.pi)-np.pi
-    
-    # sigmoid的tanh表达式，这个的目的是去控制数值的大小，因为sigmoid的特殊性
+    def wrap(x: float):
+        return (x + np.pi) % (2.0 * math.pi) - np.pi
+
+    # sigmoid 的 tanh 表达式
     @staticmethod
-    def sig(u:float):
-        return 0.5*(1.0+np.tanh(0.5*u))
-    
+    def sig(u: float):
+        return 0.5 * (1.0 + np.tanh(0.5 * u))
+
     # 上面的函数的反函数
     @staticmethod
-    def logit(s:float):
-        s = np.clip(s,1e-4,1.0-1e-4)
-        return np.log(s/(1.0-s))
-    
-    # 这个就是将用于EKF的值转化成真实的值
-    def decode(self, ua:float, uw:float):
-        return (self.a_min + (self.a_max - self.a_min)*self.sig(ua),
-                self.w_min + (self.w_min - self.w_min)*self.sig(uw))
-    
-    #上面那个的导数
-    def ddecode(self, ua:float, uw:float):
+    def logit(s: float):
+        s = np.clip(s, 1e-4, 1.0 - 1e-4)
+        return np.log(s / (1.0 - s))
+
+    # 将用于 EKF 的值转化成真实的值
+    def decode(self, ua: float, uw: float):
+        # 修复：原来写成 (self.w_min - self.w_min)，导致 w 恒为 w_min
+        return (self.a_min + (self.a_max - self.a_min) * self.sig(ua),
+                self.w_min + (self.w_max - self.w_min) * self.sig(uw))
+
+    # 上面那个的导数
+    def ddecode(self, ua: float, uw: float):
         sa, sw = self.sig(ua), self.sig(uw)
-        return ((self.a_max - self.a_min)*sa*(1.0 - sa),
-                (self.w_max - self.w_min)*sw*(1.0 - sw))
+        return ((self.a_max - self.a_min) * sa * (1.0 - sa),
+                (self.w_max - self.w_min) * sw * (1.0 - sw))
 
-    # 将真实的数变成用于EKF的值
-    def encode(self, a:float, w:float, margin:float=0.05):
-        ra = np.clip((a - self.a_min)/(self.a_max - self.a_min), margin, 1.0 - margin)
-        rw = np.clip((w - self.w_min)/(self.w_max - self.w_min), margin, 1.0 - margin)
+    # 将真实的数变成用于 EKF 的值
+    def encode(self, a: float, w: float, margin: float = 0.05):
+        ra = np.clip((a - self.a_min) / (self.a_max - self.a_min), margin, 1.0 - margin)
+        rw = np.clip((w - self.w_min) / (self.w_max - self.w_min), margin, 1.0 - margin)
         return self.logit(ra), self.logit(rw)
-
 
     def prop(self, x, dt):
         th, ua, uw, ph = x
         a, w = self.decode(ua, uw)
-        wd = w*dt
+        wd = w * dt
         if abs(w) < 1e-6:
             s, c = np.sin(ph), np.cos(ph)
-            dcos = dt*s + 0.5*w*dt*dt*c
-            dcos_dw = 0.5*dt*dt*c
-            dth_dph = a*dt*c
+            dcos = dt * s + 0.5 * w * dt * dt * c
+            dcos_dw = 0.5 * dt * dt * c
+            dth_dph = a * dt * c
         else:
             c0, c1, s1 = np.cos(ph), np.cos(ph + wd), np.sin(ph + wd)
-            dcos = (c0 - c1)/w
-            dcos_dw = (dt*s1*w - (c0 - c1))/w**2
-            dth_dph = a*(s1 - np.sin(ph))/w
+            dcos = (c0 - c1) / w
+            dcos_dw = (dt * s1 * w - (c0 - c1)) / w**2
+            dth_dph = a * (s1 - np.sin(ph)) / w
 
         G = np.eye(4)
         G[0, 1] = -dt + dcos
-        G[0, 2] = a*dcos_dw
+        G[0, 2] = a * dcos_dw
         G[0, 3] = dth_dph
         G[3, 2] = dt
 
         da, dw = self.ddecode(ua, uw)
         F = np.eye(4)
-        F[0, 1] = G[0, 1]*da
-        F[0, 2] = G[0, 2]*dw
+        F[0, 1] = G[0, 1] * da
+        F[0, 2] = G[0, 2] * dw
         F[0, 3] = G[0, 3]
-        F[3, 2] = G[3, 2]*dw
+        F[3, 2] = G[3, 2] * dw
 
-        xn = np.array([th + (self.K0 - a)*dt + a*dcos, ua, uw, ph + wd])
+        xn = np.array([th + (self.K0 - a) * dt + a * dcos, ua, uw, ph + wd])
         return xn, F
 
     # 将一个虚拟的状态变成物理状态
@@ -154,16 +155,16 @@ class BoundEKF:
         tau = t - t[0]
         best = None
         for w in np.linspace(self.w_min, self.w_max, n_grid):
-            A = np.column_stack([np.ones_like(tau), tau, np.cos(w*tau), np.sin(w*tau)])
+            A = np.column_stack([np.ones_like(tau), tau, np.cos(w * tau), np.sin(w * tau)])
             coef, *_ = np.linalg.lstsq(A, zu, rcond=None)
-            ssr = float(np.sum((zu - A @ coef)**2))
+            ssr = float(np.sum((zu - A @ coef) ** 2))
             if best is None or ssr < best[0]:
                 best = (ssr, w, coef)
         ssr, w, (c0, c1, c2, c3) = best
         a = self.K0 - c1
         phi0 = float(np.arctan2(c3, -c2))
-        return dict(a=float(a), w=float(w), l=phi0 - w*t[0], phi0=phi0,
-                    ssr=ssr, sigma_hat=float(np.sqrt(ssr/max(1, tau.size - 4))))
+        return dict(a=float(a), w=float(w), l=phi0 - w * t[0], phi0=phi0,
+                    ssr=ssr, sigma_hat=float(np.sqrt(ssr / max(1, tau.size - 4))))
 
     def run(self, t, z, sigma=None, T_init=8.0, q=(1e-8, 2e-6, 2e-6, 1e-8),
             sig_a=0.02, sig_w=0.01):
@@ -176,7 +177,7 @@ class BoundEKF:
         ua0, uw0 = self.encode(ini["a"], ini["w"])
         da, dw = self.ddecode(ua0, uw0)
         x = np.array([z[0], ua0, uw0, ini["phi0"]])
-        P = np.diag([0.05**2, (sig_a/da)**2, (sig_w/dw)**2, 0.1**2])
+        P = np.diag([0.05**2, (sig_a / da)**2, (sig_w / dw)**2, 0.1**2])
         n = t.size
         X = np.zeros((n, 4))
         Pp = np.zeros((n, 4, 4))
@@ -185,24 +186,26 @@ class BoundEKF:
         Qd = np.diag(q)
         for k in range(n):
             if k > 0:
-                dt = t[k] - t[k-1]
+                dt = t[k] - t[k - 1]
                 x, F = self.prop(x, dt)
-                P = F @ P @ F.T + Qd*dt
-            X[k] = self.to_phys(x)
-            Pp[k] = self.cov_to_phys(P, x[1], x[2])
+                P = F @ P @ F.T + Qd * dt
+            # 观测更新
             y = self.wrap(z[k] - x[0])
             S = P[0, 0] + sigma**2
-            Kg = P[:, 0]/S
-            x = x + Kg*y
+            Kg = P[:, 0] / S
+            x = x + Kg * y
             A = I - np.outer(Kg, H)
-            P = A @ P @ A.T + sigma**2*np.outer(Kg, Kg)
+            P = A @ P @ A.T + sigma**2 * np.outer(Kg, Kg)
+            # 保存后验估计（修正：原来在更新前保存的是先验）
+            X[k] = self.to_phys(x)
+            Pp[k] = self.cov_to_phys(P, x[1], x[2])
         return X, Pp, ini
 
     def predict(self, x_phys, P_phys, T):
         ua, uw = self.encode(x_phys[1], x_phys[2])
         da, dw = self.ddecode(ua, uw)
         D = np.diag([1.0, da, dw, 1.0])
-        Dinv = np.diag([1.0, 1.0/da, 1.0/dw, 1.0])
+        Dinv = np.diag([1.0, 1.0 / da, 1.0 / dw, 1.0])
         x = np.array([x_phys[0], ua, uw, x_phys[3]])
         P = Dinv @ P_phys @ Dinv.T
         xs, F = self.prop(x, T)
@@ -213,7 +216,7 @@ class BoundEKF:
 
 def simulate(a=0.9, w=1.94, l=0.7, theta0=0.2, T=40.0, fs=50.0, sigma=0.02, seed=0):
     rng = np.random.default_rng(seed)
-    t = np.arange(0.0, T, 1.0/fs)
-    theta = theta0 + (K0 - a)*t + (a/w)*(np.cos(l) - np.cos(w*t + l))
-    z = np.mod(theta + rng.normal(0.0, sigma, t.size), 2*np.pi)
+    t = np.arange(0.0, T, 1.0 / fs)
+    theta = theta0 + (K0 - a) * t + (a / w) * (np.cos(l) - np.cos(w * t + l))
+    z = np.mod(theta + rng.normal(0.0, sigma, t.size), 2 * np.pi)
     return t, z, theta
