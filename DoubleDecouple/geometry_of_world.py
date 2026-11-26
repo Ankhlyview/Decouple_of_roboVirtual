@@ -54,7 +54,7 @@ team_geometry = {
 
 def check_side(team):
     if team not in teams:
-        raise ValueError(f"根本就没有这样的队伍")
+        raise ValueError("根本就没有这样的队伍")
     return team
 
 def geometry_init(side):
@@ -66,14 +66,14 @@ def wrap_pi(angle):
     return (angle+math.pi)%(2*math.pi)-math.pi
 
 def rot_z(angle):
-    """这个是绕Y轴旋转的角度对应的旋转矩阵"""
+    """绕 Z 轴旋转的矩阵（yaw 用）"""
     Sin,Cos = math.sin(angle),math.cos(angle)
-    return np.array([Cos,-Sin,0.0],[Sin,Cos,0.0],[0.0,0.0,1.0])
+    return np.array([[Cos,-Sin,0.0],[Sin,Cos,0.0],[0.0,0.0,1.0]])
 
 def rot_x(angle):
-    """这个是绕X轴旋转的角度对应的旋转矩阵"""
+    """绕 X 轴旋转的矩阵（pitch 用）"""
     Sin,Cos = math.sin(angle),math.cos(angle)
-    return np.array([1.0,0.0,0.0],[0.0,Cos,-Sin],[0.0,Sin,Cos])
+    return np.array([[1.0,0.0,0.0],[0.0,Cos,-Sin],[0.0,Sin,Cos]])
 
 def quat_to_matrix(q) -> np.ndarray:
     """四元数转成旋转矩阵"""
@@ -151,7 +151,7 @@ def pixel_ray(u:float,v:float,k)->np.ndarray:
     ray = np.array([(float(u) - cx) / fx, (float(v) - cy) / fy, 1.0])
     return ray / np.linalg.norm(ray)
 
-def ray_plane(campose,direction,plane_y,min_t,max_t):
+def ray_plane(campose,direction,plane_y,min_t=1,max_t=20):
     """一个射线和一个平面的交点,direction是这个射线在世界坐标系下的方向向量"""
     if abs(direction[1])<1e-9:
         return None
@@ -177,12 +177,12 @@ def world_to_pixel(point,k,side,yaw,pitch):
     return (cx+fx*local[0]/depth,cy+fy*local[1]/depth,depth)
 
 def target_point(side,theta):
-    """从一个角度中读出来一个靶字的世界坐标"""
+    """从一个角度中读出来一个靶字的世界坐标（圆心在 axis，半径为 orbital_r）"""
     g = geometry_init(side)
     return np.array([
         g["axis"][0] + orbital_r*math.cos(theta),
         g["plane_y"],
-        g["axis"][1]+orbital_r*math.sin(theta)
+        g["axis"][2] + orbital_r*math.sin(theta)
     ],dtype = float)
 
 def point_to_theta(side: str, point: np.ndarray) -> float:
@@ -245,19 +245,22 @@ def muzzle_position(side: str, yaw: float, pitch: float) -> np.ndarray:
     r_pl = rot_z(g["base_yaw"] + float(yaw)) @ rot_x(float(pitch))
     return pitch_link_origin(side, yaw, pitch) + r_pl @ muzzle_offset
 
-def aim_at(side,point,speed,yaw0,pitch0,iterations:int):
-    """给定靶的位置和现在的yaw和pitch计算"""
+def aim_at(side, point, speed, yaw0, pitch0, iterations: int = 3):
+    """迭代求解击中 point 需要的 (yaw, pitch)。
+
+    每轮用当前 (yaw, pitch) 算枪口位置，再反解指向；pitch 用无空气阻力
+    弹道方程二分求解，最后夹到云台限位内。
+    """
     point = np.asarray(point, dtype=float)
     yaw, pitch = float(yaw0), float(pitch0)
-    target_yaw,target_pitch = 0.0,0.0
-    for _ in range(max(1, iterations)):
+    for _ in range(max(1, int(iterations))):
         muzzle = muzzle_position(side, yaw, pitch)
         dx, dy, dz = point - muzzle
-        target_yaw = yaw_from_delta_noair(side, dx, dy)
-        horizontal = math.hypot(dx, dy)    # 求距离的函数
-        target_pitch += pitch_from_delta_noair(horizontal, dz, speed)
-    yaw = max(-yaw_limit, min(yaw_limit, target_yaw/iterations))
-    pitch = max(pitch_min, min(pitch_max, target_pitch/iterations))
+        yaw = yaw_from_delta_noair(side, dx, dy)
+        horizontal = math.hypot(dx, dy)
+        pitch = pitch_from_delta_noair(horizontal, dz, speed)
+    yaw = max(-yaw_limit, min(yaw_limit, yaw))
+    pitch = max(pitch_min, min(pitch_max, pitch))
     return yaw, pitch
 
 def flight_time_noair(side: str, point, speed: float = ball_speed) -> float:
