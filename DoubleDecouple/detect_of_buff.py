@@ -1,10 +1,3 @@
-"""能量机关（风车）靶的检测：HSV 分割 + 连通域 + 聚类。
-
-约定
-----
-* 每个靶由 1~4 条"杠"组成，同一靶的杠彼此距离小于 cluster_dist（像素）。
-* 4 条杠的那个靶是待击打的目标，state = 1；其它（2 条杠）state = 0。
-"""
 from __future__ import annotations
 
 import cv2
@@ -17,7 +10,7 @@ team_hsv = {
 
 
 class Bar:
-    """一条杠：中心 + 面积。"""
+
 
     def __init__(self, center_x, center_y, area):
         self.center_x = float(center_x)
@@ -26,7 +19,6 @@ class Bar:
 
 
 class Blade:
-    """一个靶（由若干条杠聚成）。state: 1 = 目标靶，0 = 其它。"""
 
     def __init__(self, state, center_x, center_y, num_bars, area, bars):
         self.state = int(state)
@@ -52,7 +44,6 @@ class Detect:
         self.max_bar_area = float(max_bar_area)
         self.cluster_dist = float(cluster_dist)
 
-    # ------------------------------------------------------------ 预处理
     def get_mask(self, img):
         hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
         mask = cv2.inRange(hsv, self.hsv_lower, self.hsv_higher)
@@ -103,7 +94,7 @@ class Detect:
 
     # ------------------------------------------------------------ 主流程
     def detect_process(self, img):
-        """返回 Blade 列表，目标靶排在最前面（state=1）。"""
+        """检测主函数"""
         if img is None:
             return []
         mask, bars = self.get_bars(img)
@@ -124,7 +115,7 @@ class Detect:
 
 
 def draw_blades(img, blades, r=20):
-    """调试用：把检测结果画在图上。"""
+    """展示图象"""
     out = img.copy()
     for blade in blades:
         is_target = blade.state == 1

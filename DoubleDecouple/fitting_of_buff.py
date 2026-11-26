@@ -31,7 +31,7 @@ except Exception:          # noqa: BLE001
 class Fitting:
     def __init__(self, k, mode=0, color="blue", min_length=30, length=50):
         self.mode = mode                  # 0 最小二乘, 1 EKF
-        self.k = np.asarray(k, dtype=float)   # 相机内参
+        self.k = None if k is None else np.asarray(k, dtype=float)   # 相机内参
         self.side = color
         self.length = int(length)
         self.min_length = int(min_length)
@@ -72,6 +72,11 @@ class Fitting:
 
         blades = self.Detect.detect_process(img)
         self.window_blade.append(blades)
+
+        if self.k is None:                      # 还没收到 camera_info
+            self.have_z = -1
+            self.Z = 114.0
+            return None
 
         target = None
         for blade in blades:
