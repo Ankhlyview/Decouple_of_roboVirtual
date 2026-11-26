@@ -139,87 +139,59 @@ class Fitting:
             return False
         ts, zs = ts[-m:], zs[-m:]
 
-        # 时间基准：window_time 存 time.time() 的绝对值时，换成相对时间
+        # 时间基准：只有 time.time() 的绝对时间戳才需要减 origin_time
         if ts[-1] > 1e6:
             if self.origin_time is None:
                 self.origin_time = float(ts[0])
-            ts = ts - float(self.origin_time)   
+            ts = ts - float(self.origin_time)
         t_end = float(ts[-1])
 
-        # 拼角度：去掉 2*pi 回绕；同时去掉 5 个靶之间 72 度的跳变
-        # （72*5 = 360 度，所以一次取模就能同时处理这两件事）
+        # 拼角度：去掉 2*pi 回绕；72°*5 = 360°，一次取模同时处理换靶和回绕
         step = 2.0 * math.pi / 5.0
         d = np.diff(zs)
         d = d - step * np.round(d / step)
         zu = zs[0] + np.concatenate(([0.0], np.cumsum(d)))
 
-        zu1 = zu[:-1]
-        zu2 = zu[1:]
-        ts1 = ts[:-1]
-        ts2 = ts[1:]
+        dth = np.diff(zu)
+        dts = np.diff(ts)
+        sts = ts[:-1] + ts[1:]
 
-        delta_theta = zu2-zu1
-        delta_ts = ts2-ts1
-        sum_ts = ts1 + ts2
+        def scan(a_vals, w_vals, lam_grid):
+            """固定 a、w 网格，对 λ 向量化求解，返回 (err2, a, w, lam)。"""
+            out = (float("inf"), 0.0, 0.0, 0.0)
+            for a in a_vals:
+                base = dth - (K0 - a) * dts
+                for w in w_vals:
+                    amp = (2.0 * a / w) * np.sin(w * dts / 2.0)
+                    phase = (w * sts / 2.0)[:, None] + lam_grid[None, :]
+                    e = base[:, None] - amp[:, None] * np.sin(phase)
+                    e2 = np.einsum("ij,ij->j", e, e)
+                    j = int(np.argmin(e2))
+                    if e2[j] < out[0]:
+                        out = (float(e2[j]), float(a), float(w),
+                               float(lam_grid[j]))
+            return out
 
-        best_a,best_w,best_lambd = None,None,None
-        min_err2 = None
+        # 粗网格：a、w 用题设区间，λ 覆盖整圈（0 和 2π 等价，去掉端点）
+        best = scan(np.linspace(0.78, 1.045, 11),
+                    np.linspace(1.884, 2.000, 11),
+                    np.linspace(0.0, 2.0 * math.pi, 21, endpoint=False))
 
-        # 好大胆的决定()
-        for a in np.linspace(0.78,1.045,11):
-            for w in np.linspace(1.884,2.00,11):
-                for lambd in np.linspace(0,2*math.pi,21):
-                    err = delta_theta - (K0-a)*delta_ts - 2*a*np.sin(w*delta_ts/2)*np.sin(w*sum_ts/2+lambd)/w
-                    err2 = err*err
-                    err2 = err2.sum()
-                    if min_err2 is None or err2 < min_err2:
-                        best_a,best_w,best_lambd = a,w,lambd
-                        min_err2 = err2
+        # 两轮局部细化，把网格量化误差压掉（半径每轮缩小 4 倍）
+        da, dw, dl = 0.0130, 0.0058, 0.150
+        for _ in range(2):
+            _, a0, w0, l0 = best
+            best = scan(np.linspace(max(0.78, a0 - da), min(1.045, a0 + da), 9),
+                        np.linspace(max(1.884, w0 - dw), min(2.000, w0 + dw), 9),
+                        np.linspace(l0 - dl, l0 + dl, 9))
+            da, dw, dl = da / 4.0, dw / 4.0, dl / 4.0
 
-        Px = min_err2/m
-        theta_end = zu[-1]
-        self.X = np.array([theta_end,best_a,best_w,best_lambd])
-        self.P = np.diag([2*Px, 0.08**2, 0.05**2, 0.30**2])
-        self.ptime = t_end
-        self.now = t_end
-        self.ptheta = ekf.wrap(theta_end)
-        self.pred_time = t_end
-        self.pred_theta = self.ptheta
-        return True
-
-
-        tau = ts - ts[0]
-        # 窗口往往不到一个正弦周期，a 和 w 会互相补偿（可以跑出 a=8 这种解）。
-        # 所以把 a 限制在题设的物理范围内：超出就把斜率 c1 夹到边界再重解。
-        A_LO, A_HI = 0.78, 1.045
-        best = None
-        for w in np.linspace(1.884, 2.000, 601):   # 题设已知的 w 范围
-            ct, st = np.cos(w*tau), np.sin(w*tau)
-            A = np.column_stack((np.ones_like(tau), tau, ct, st))
-            c, *_ = np.linalg.lstsq(A, zu, rcond=None)
-            a_fit = K0 - c[1]
-            if not (A_LO <= a_fit <= A_HI):
-                c1 = float(np.clip(c[1], K0 - A_HI, K0 - A_LO))
-                B = np.column_stack((np.ones_like(tau), ct, st))
-                cb, *_ = np.linalg.lstsq(B, zu - c1*tau, rcond=None)
-                c = np.array([cb[0], c1, cb[1], cb[2]])
-            ssr = float(((zu - A @ c)**2).sum())
-            if best is None or ssr < best[0]:
-                best = (ssr, w, c)
-        ssr, w0, (c0, c1, c2, c3) = best
-
-        a0 = K0 - c1
-        phi0 = math.atan2(c3, -c2)              # tau = 0 时的相位
-        lam0 = phi0 - w0 * float(ts[0])         # 换回绝对时间基准的相位
-        theta_end = float(c0 + c1*tau[-1]
-                          + c2*math.cos(w0*tau[-1])
-                          + c3*math.sin(w0*tau[-1]))
-
-        n_eff = max(1, m - 4)
-        sig_theta = max(math.sqrt(max(ssr, 0.0) / n_eff), 1e-3)
+        e2, a0, w0, lam0 = best
+        theta_end = float(zu[-1])
+        # 差分残差的方差 ≈ 2σ²（两个噪声样本相减）
+        sig_theta = max(math.sqrt(2.0 * e2 / m), 1e-3)
 
         self.X = np.array([theta_end, a0, w0, lam0], dtype=float)
-        # 窗口越短，w 越不可信；这里给得偏保守，交给后面的量测去收
         self.P = np.diag([sig_theta**2, 0.08**2, 0.05**2, 0.30**2])
         self.ptime = t_end
         self.now = t_end
