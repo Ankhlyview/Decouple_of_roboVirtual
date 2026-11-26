@@ -1,16 +1,3 @@
-"""能量机关的角度拟合 / EKF 跟踪。
-
-两种模式
---------
-* mode = 0：最小二乘（Omega）
-* mode = 1：EKF（init_ekf + run_ekf）
-
-数据流
-------
-    get_value(img, yaw, pitch)  ->  检测靶 -> 像素转世界 -> 角度 -> 入窗
-    init_ekf()                  ->  用整窗数据给 EKF 初值
-    run_ekf(delta)              ->  逐帧更新 / 预测
-"""
 from collections import deque
 
 import math
@@ -110,9 +97,7 @@ class Fitting:
         self.window_have_theta.append(1)
         return theta
 
-    # ------------------------------------------------------------------
-    #  最小二乘（mode = 0）
-    # ------------------------------------------------------------------
+
     def Omega(self, delta):
         """用窗口里的 (t, theta) 拟合直线，外推 delta 秒后的角度。"""
         n = len(self.window_theta)
@@ -145,14 +130,6 @@ class Fitting:
     #  EKF：初始化 + 逐帧运行
     # ------------------------------------------------------------------
     def init_ekf(self):
-        """用 window_theta / window_time 的整窗数据初始化 EKF。
-
-        调用前保证两个 deque 都已满。模型与 myEKF.py 一致：
-            theta(t) = theta0 + (K0-a)*t + (a/w)*(cos(l) - cos(w*t+l))
-
-        做法：先把整窗角度拼成一条连续曲线，再用“扫 w + 线性最小二乘”
-        解出 a、w、l，最后给一个保守的 P0。成功返回 True，数据不足返回 False。
-        """
         ekf = self.EKF
         K0 = ekf.K0
         ts = np.asarray(self.window_time, dtype=float)
@@ -166,7 +143,7 @@ class Fitting:
         if ts[-1] > 1e6:
             if self.origin_time is None:
                 self.origin_time = float(ts[0])
-            ts = ts - float(self.origin_time)
+            ts = ts - float(self.origin_time)   
         t_end = float(ts[-1])
 
         # 拼角度：去掉 2*pi 回绕；同时去掉 5 个靶之间 72 度的跳变
@@ -175,6 +152,41 @@ class Fitting:
         d = np.diff(zs)
         d = d - step * np.round(d / step)
         zu = zs[0] + np.concatenate(([0.0], np.cumsum(d)))
+
+        zu1 = zu[:-1]
+        zu2 = zu[1:]
+        ts1 = ts[:-1]
+        ts2 = ts[1:]
+
+        delta_theta = zu2-zu1
+        delta_ts = ts2-ts1
+        sum_ts = ts1 + ts2
+
+        best_a,best_w,best_lambd = None,None,None
+        min_err2 = None
+
+        # 好大胆的决定()
+        for a in np.linspace(0.78,1.045,11):
+            for w in np.linspace(1.884,2.00,11):
+                for lambd in np.linspace(0,2*math.pi,21):
+                    err = delta_theta - (K0-a)*delta_ts - 2*a*np.sin(w*delta_ts/2)*np.sin(w*sum_ts/2+lambd)/w
+                    err2 = err*err
+                    err2 = err2.sum()
+                    if min_err2 is None or err2 < min_err2:
+                        best_a,best_w,best_lambd = a,w,lambd
+                        min_err2 = err2
+
+        Px = min_err2/m
+        theta_end = zu[-1]
+        self.X = np.array([theta_end,best_a,best_w,best_lambd])
+        self.P = np.diag([2*Px, 0.08**2, 0.05**2, 0.30**2])
+        self.ptime = t_end
+        self.now = t_end
+        self.ptheta = ekf.wrap(theta_end)
+        self.pred_time = t_end
+        self.pred_theta = self.ptheta
+        return True
+
 
         tau = ts - ts[0]
         # 窗口往往不到一个正弦周期，a 和 w 会互相补偿（可以跑出 a=8 这种解）。
@@ -217,15 +229,6 @@ class Fitting:
         return True
 
     def run_ekf(self, delta):
-        """每来一帧调一次。
-
-        have_z == 1：先判断是不是换了靶（量测和上次估计差超过半个靶距就
-        把 delta_angle 加上整数倍的 72 度），把量测对到正在跟踪的那块靶上，
-        再做 EKF 更新；
-        else：没有观测，只做时间更新（预测），把 ptime 推到 now。
-
-        返回 delta 秒后的预测角度。
-        """
         if self.X is None or self.P is None:
             return self.pred_theta
         if self.now is None or self.ptime is None or self.now < self.ptime:
