@@ -1,5 +1,6 @@
 from __future__ import annotations
 from dataclasses import dataclass
+import calculate_of_air as ca
 
 import math
 import numpy as np
@@ -13,6 +14,12 @@ orbital_r = 0.350 # 这个是靶中心所在的圆的半径
 hub_height = 0.928 # 世界值，旋转中心的高度
 plate_size = 0.195 # 未知
 target_count = 5 # 一共要打的靶的个数
+pingpong_m = 0.4
+Cd = 0.405    ### 空气阻力系数
+Rho = 1.225   ### 空气密度
+pr = 0.02     ### 乒乓球半径
+A = math.pi*pr*pr  ### 面积
+k = Cd*Rho*A   ### 阻力系数
 
 yaw_limit = math.pi/2
 pitch_min = math.radians(-10.0)
@@ -238,6 +245,24 @@ def pitch_from_delta_noair(horizontal, dz, speed):
         else:
             hi = mid
     return 0.5 * (lo + hi)
+
+def pitch_from_delta_air(horizontal, dz, speed):
+    """含有空气阻力的模型"""
+    if speed <= 0.0:
+            raise ValueError("speed must be positive")
+    if horizontal < 1e-6:
+        return pitch_max if dz > 0.0 else pitch_min
+    pl,ph = pitch_min, pitch_max
+    for _ in range(60):
+        mid = 0.5*(pl+ph)
+        cal_dz,_ = ca.y_at_x(speed,mid,k,pingpong_m,horizontal,gravity,False)
+        if  cal_dz >= dz:
+            ph = mid
+            pl = pl
+        else:
+            ph = ph
+            pl = mid
+    return 0.5*(ph+pl)
 
 def muzzle_position(side: str, yaw: float, pitch: float) -> np.ndarray:
     """解算枪口的位置"""
