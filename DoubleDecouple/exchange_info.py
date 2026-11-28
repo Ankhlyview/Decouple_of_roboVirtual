@@ -43,11 +43,9 @@ TOPIC_CAMERA_INFO = "/camera/camera_info"
 TOPIC_GIMBAL = "/gimbal_to_vision"
 TOPIC_CMD = "/vision_to_gimbal"
 TOPIC_POSE = "/vision/target_pose"
-TOPIC_DEBUG = "/vision/debug_image"
+TOPIC_DEBUG = "/vision/debug_image"   # 这个倒是没什么用
 
-# ---------------------------------------------------------------------------
-#  ROS 依赖：没有就降级成离线模式
-# ---------------------------------------------------------------------------
+
 try:
     import rclpy
     from rclpy.node import Node
