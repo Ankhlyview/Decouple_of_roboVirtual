@@ -46,7 +46,7 @@ class Fitting:
 
         self.Detect = db.Detect(team_color=color)
         self.EKF = myEKF.EKFofBuff()
-
+        self.ekf_ready = 0
     # ------------------------------------------------------------------
     #  取数
     # ------------------------------------------------------------------
@@ -102,7 +102,7 @@ class Fitting:
         """用窗口里的 (t, theta) 拟合直线，外推 delta 秒后的角度。"""
         n = len(self.window_theta)
         if n == 0:
-            return 10.0                         # 哨兵：没有数据
+            return None                         # 哨兵：没有数据
         if n < max(3, self.min_length):
             return float(self.window_theta[-1])
         t = np.asarray(self.window_time, dtype=float)
